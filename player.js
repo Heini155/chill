@@ -1,0 +1,339 @@
+import { Queue } from './queue.js';
+
+const $ = id => document.getElementById(id);
+const audio = $('audio');
+const storageKey = 'chill-session-v1';
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
+let queue;
+let tracks = new Map();
+let repeat = saved.repeat === true;
+let restorePosition = 0;
+let sleepDeadline = 0;
+let sleepVolume = null;
+let retry = 0;
+let failed = new Set();
+let retryTimer;
+let stallTimer;
+let generation = 0;
+let wantsPlayback = false;
+let lastSaved = 0;
+let seeking = false;
+const volume = Number.isFinite(saved.volume) ? Math.max(0, Math.min(1, saved.volume)) : 1;
+let volumeSupported = false;
+try {
+  audio.volume = 0.5;
+  volumeSupported = audio.volume === 0.5;
+  audio.volume = volume;
+} catch {}
+$('volume-row').hidden = !volumeSupported;
+$('volume').value = volume;
+$('repeat').setAttribute('aria-pressed', repeat);
+$('shuffle').setAttribute('aria-pressed', saved.shuffle !== false);
+
+function save() {
+  if (!queue) return;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({
+      ...queue.snapshot(), position: restorePosition || audio.currentTime || 0,
+      volume: Number($('volume').value), repeat, crossfade: 0
+    }));
+  } catch {}
+}
+
+function time(seconds) {
+  seconds = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function position() {
+  const duration = Number.isFinite(audio.duration) ? audio.duration : tracks.get(queue?.current)?.duration || 0;
+  $('seek').max = duration || 1;
+  $('seek').disabled = !Number.isFinite(audio.duration) || audio.duration <= 0;
+  if (!seeking) $('seek').value = restorePosition || audio.currentTime || 0;
+  $('elapsed').textContent = time(seeking ? Number($('seek').value) : restorePosition || audio.currentTime);
+  $('duration').textContent = time(duration);
+  try {
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      navigator.mediaSession?.setPositionState({ duration: audio.duration,
+        playbackRate: audio.playbackRate, position: Math.min(audio.currentTime, audio.duration) });
+    } else navigator.mediaSession?.setPositionState();
+  } catch {}
+}
+
+function updatePlaying() {
+  const playing = !audio.paused;
+  $('play').setAttribute('aria-label', playing ? 'Pause' : 'Wiedergabe');
+  $('play-icon').setAttribute('d', playing ? 'M8 5h3v14H8zM15 5h3v14h-3z' : 'M8 5 19 12 8 19z');
+  if (navigator.mediaSession) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+}
+
+function renderTracks() {
+  if (!$('library').open) return;
+  const query = $('search').value.toLocaleLowerCase().trim();
+  const fragment = document.createDocumentFragment();
+  for (const track of tracks.values()) {
+    if (![track.title, track.artist || ''].join(' ').toLocaleLowerCase().includes(query)) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.id = track.id;
+    button.textContent = track.title + (track.artist ? ' · ' + track.artist : '');
+    if (track.id === queue?.current) button.setAttribute('aria-current', 'true');
+    fragment.append(button);
+  }
+  $('tracks').replaceChildren(fragment);
+}
+
+function load(id, play = false, offset = 0, recovering = false) {
+  const track = tracks.get(id);
+  if (!track) return;
+  generation++;
+  clearTimeout(retryTimer);
+  retryTimer = undefined;
+  clearTimeout(stallTimer);
+  if (!recovering) { retry = 0; failed.clear(); }
+  wantsPlayback = play;
+  audio.pause();
+  restorePosition = offset;
+  audio.src = track.url;
+  $('title').textContent = track.title;
+  $('artist').textContent = track.artist || '';
+  $('status').textContent = '';
+  $('play').disabled = false;
+  if (navigator.mediaSession && typeof MediaMetadata !== 'undefined') {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: track.title, artist: track.artist || 'CHILL' });
+  }
+  renderTracks();
+  position();
+  save();
+  if (play) start();
+}
+
+async function start() {
+  if (!queue?.current) return;
+  wantsPlayback = true;
+  const token = generation;
+  try {
+    await audio.play();
+  } catch (error) {
+    if (token !== generation || !wantsPlayback || error.name === 'AbortError') return;
+    if (error.name === 'NotAllowedError') {
+      wantsPlayback = false;
+      $('status').textContent = 'Zum Starten Wiedergabe drücken.';
+    } else if (!audio.error) {
+      recover();
+    }
+  }
+}
+
+function pause() {
+  wantsPlayback = false;
+  clearTimeout(retryTimer);
+  retryTimer = undefined;
+  clearTimeout(stallTimer);
+  audio.pause();
+  save();
+}
+
+function next(play = wantsPlayback) {
+  if (queue?.current) load(queue.next(), play);
+}
+
+function previous() {
+  if (!queue?.current) return;
+  load(queue.previous(), wantsPlayback);
+}
+
+function recover() {
+  if (!wantsPlayback || retryTimer) return;
+  const token = generation;
+  if (retry < 1) {
+    retry++;
+    $('status').textContent = 'Verbindung wird erneut versucht …';
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (token !== generation || !wantsPlayback) return;
+      load(queue.current, true, audio.currentTime || restorePosition, true);
+    }, 1200);
+    return;
+  }
+  failed.add(queue.current);
+  retry = 0;
+  if (failed.size >= tracks.size) {
+    pause();
+    $('status').textContent = 'Keine Musik erreichbar. Bitte Verbindung prüfen.';
+    return;
+  }
+  // Skip already failed titles even when traversing an old history or a new cycle.
+  let id;
+  for (let i = 0; i <= tracks.size + queue.future.length; i++) {
+    id = queue.next();
+    if (!failed.has(id)) { load(id, true, 0, true); return; }
+  }
+  pause();
+  $('status').textContent = 'Wiedergabe konnte nicht fortgesetzt werden.';
+}
+
+function seekTo(value) {
+  if (Number.isFinite(audio.duration)) {
+    restorePosition = 0;
+    audio.currentTime = Math.max(0, Math.min(audio.duration, value));
+    position();
+    save();
+  }
+}
+
+function restoreVolume() {
+  if (sleepVolume !== null) {
+    audio.volume = sleepVolume;
+    sleepVolume = null;
+  }
+}
+
+function checkSleep() {
+  if (!sleepDeadline) return false;
+  const remaining = sleepDeadline - Date.now();
+  if (remaining <= 0) {
+    sleepDeadline = 0;
+    pause();
+    restoreVolume();
+    $('sleep').value = '0';
+    $('sleep-status').textContent = 'Sleep-Timer beendet.';
+    return true;
+  }
+  $('sleep-status').textContent = time(remaining / 1000) + ' verbleibend';
+  if (volumeSupported && remaining < 10000) {
+    if (sleepVolume === null) sleepVolume = Number($('volume').value);
+    audio.volume = sleepVolume * remaining / 10000;
+  }
+  return false;
+}
+
+$('play').addEventListener('click', () => {
+  if (wantsPlayback || !audio.paused) pause();
+  else {
+    failed.clear();
+    retry = 0;
+    if (audio.error) load(queue.current, true);
+    else start();
+  }
+});
+$('next').addEventListener('click', () => next());
+$('previous').addEventListener('click', previous);
+$('shuffle').addEventListener('click', () => {
+  if (!queue) return;
+  queue.setShuffle(!queue.shuffle);
+  $('shuffle').setAttribute('aria-pressed', queue.shuffle);
+  save();
+});
+$('repeat').addEventListener('click', () => {
+  repeat = !repeat;
+  $('repeat').setAttribute('aria-pressed', repeat);
+  save();
+});
+$('seek').addEventListener('input', () => { seeking = true; position(); });
+$('seek').addEventListener('change', () => { seeking = false; seekTo(Number($('seek').value)); });
+$('volume').addEventListener('input', () => {
+  restoreVolume();
+  audio.volume = Number($('volume').value);
+  save();
+});
+$('sleep').addEventListener('change', () => {
+  restoreVolume();
+  sleepDeadline = Number($('sleep').value) ? Date.now() + Number($('sleep').value) * 60000 : 0;
+  $('sleep-status').textContent = '';
+  checkSleep();
+});
+$('library').addEventListener('toggle', renderTracks);
+$('search').addEventListener('input', renderTracks);
+$('tracks').addEventListener('click', event => {
+  const id = event.target.closest('button')?.dataset.id;
+  if (id && queue) load(queue.select(id), true);
+});
+audio.addEventListener('loadedmetadata', () => {
+  if (restorePosition) {
+    audio.currentTime = Math.min(restorePosition, audio.duration || restorePosition);
+    restorePosition = 0;
+  }
+  position();
+});
+audio.addEventListener('timeupdate', () => {
+  position();
+  checkSleep();
+  if (Date.now() - lastSaved > 5000) { lastSaved = Date.now(); save(); }
+});
+audio.addEventListener('play', updatePlaying);
+audio.addEventListener('pause', updatePlaying);
+audio.addEventListener('waiting', () => {
+  clearTimeout(stallTimer);
+  if (wantsPlayback) stallTimer = setTimeout(recover, 20000);
+});
+audio.addEventListener('playing', () => {
+  clearTimeout(stallTimer);
+  $('status').textContent = '';
+  checkSleep();
+});
+audio.addEventListener('ended', () => {
+  if (checkSleep() || !wantsPlayback) return;
+  failed.clear();
+  retry = 0;
+  if (repeat) load(queue.current, true);
+  else next(true);
+});
+audio.addEventListener('error', () => {
+  if (wantsPlayback) recover();
+  else $('status').textContent = 'Titel nicht verfügbar. Wiedergabe erneut versuchen.';
+});
+audio.addEventListener('seeked', save);
+setInterval(checkSleep, 1000);
+document.addEventListener('visibilitychange', () => { checkSleep(); save(); });
+window.addEventListener('pagehide', save);
+if (navigator.mediaSession) {
+  const actions = {
+    play: () => { if (audio.error) load(queue.current, true); else start(); },
+    pause, stop: pause, nexttrack: () => next(true), previoustrack: previous,
+    seekbackward: event => seekTo(audio.currentTime - (event.seekOffset || 10)),
+    seekforward: event => seekTo(audio.currentTime + (event.seekOffset || 10)),
+    seekto: event => seekTo(event.seekTime)
+  };
+  for (const [action, handler] of Object.entries(actions)) {
+    try { navigator.mediaSession.setActionHandler(action, handler); } catch {}
+  }
+}
+
+try {
+  const response = await fetch('playlist.json');
+  if (!response.ok) throw new Error('Playlist');
+  const playlist = await response.json();
+  tracks = new Map(playlist.map(track => [track.id, track]));
+  queue = new Queue([...tracks.keys()], saved);
+  $('count').textContent = tracks.size + ' Titel';
+  if (queue.current) load(queue.current, false, queue.current === saved.current ? Math.max(0, Number(saved.position) || 0) : 0);
+  else $('title').textContent = 'Keine Titel verfügbar';
+  renderTracks();
+} catch {
+  $('title').textContent = 'Playlist nicht verfügbar';
+  $('status').textContent = 'Bitte Verbindung prüfen und die Seite neu laden.';
+}
+
+if ('serviceWorker' in navigator) {
+  try {
+    const registration = await navigator.serviceWorker.register('./sw.js');
+    const offerUpdate = () => {
+      if (registration.waiting && navigator.serviceWorker.controller) $('update').hidden = false;
+    };
+    offerUpdate();
+    registration.addEventListener('updatefound', () => {
+      registration.installing?.addEventListener('statechange', offerUpdate);
+    });
+    let refreshing = false;
+    $('update').addEventListener('click', () => {
+      save();
+      refreshing = true;
+      registration.waiting?.postMessage('activate');
+    });
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing) location.reload();
+    });
+  } catch {}
+}

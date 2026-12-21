@@ -1,0 +1,49 @@
+name: Deploy CHILL
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Generate playlist
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 scripts/update_playlist.py
+      - name: Prepare site
+        run: |
+          mkdir _site
+          cp -r index.html style.css player.js queue.js playlist.json manifest.webmanifest sw.js icons music CNAME .nojekyll _site/
+          version=$(find _site -type f ! -path '_site/music/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+          sed -i "s/chill-shell-v1/chill-shell-$version/" _site/sw.js
+          python3 - <<'PY'
+          from pathlib import Path
+          sizes = [p.stat().st_size for p in Path('_site').rglob('*') if p.is_file()]
+          print(f'Site: {sum(sizes):,} bytes; largest file: {max(sizes):,} bytes')
+          assert sum(sizes) <= 1_000_000_000, 'GitHub Pages site exceeds 1 GB'
+          assert max(sizes) <= 100 * 1024**2, 'File exceeds GitHub file limit'
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
