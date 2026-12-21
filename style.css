@@ -10,7 +10,7 @@ body { margin: 0; min-height: 100dvh; display: grid; align-items: center; }
 main { width: min(100%, 560px); margin: auto; padding: 36px 24px; }
 header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 h1 { font-size: 1.15rem; letter-spacing: .24em; margin: 0; font-weight: 650; }
-#count, .times, footer, #artist, #sleep-status, #buffer-status { color: #a7aaa8; font-size: .85rem; }
+#count, .times, footer, #artist, #sleep-status, #buffer-status, #wake-status { color: #a7aaa8; font-size: .85rem; }
 .player { padding: 64px 0 24px; }
 .track { min-height: 96px; }
 h2 { font-size: clamp(1.6rem, 5vw, 2.5rem); font-weight: 500; margin: 0; overflow-wrap: anywhere; }
@@ -29,6 +29,9 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
 .play svg { width: 30px; height: 30px; fill: currentColor; }
 button:disabled, input:disabled { opacity: .4; cursor: default; }
 :focus-visible { outline: 2px solid #bed6c3; outline-offset: 3px; }
+.wake-control { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+#always-on { padding: 0 12px; }
+#always-on[aria-pressed=true] { border-color: #bed6c3; color: #bed6c3; }
 #status { color: #d3bda5; min-height: 1.2em; font-size: .85rem; }
 details { border-top: 1px solid #383838; }
 summary { cursor: pointer; padding: 16px 0; min-height: 48px; }

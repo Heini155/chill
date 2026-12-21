@@ -22,6 +22,9 @@ let seeking = false;
 let lastAudioPosition = 0;
 let preloaded = null;
 let currentBlobUrl = null;
+let alwaysOn = false;
+let wakeLock = null;
+let wakeLockPending = false;
 const volume = Number.isFinite(saved.volume) ? Math.max(0, Math.min(1, saved.volume)) : 1;
 let volumeSupported = false;
 try {
@@ -33,6 +36,57 @@ $('volume-row').hidden = !volumeSupported;
 $('volume').value = volume;
 $('repeat').setAttribute('aria-pressed', repeat);
 $('shuffle').setAttribute('aria-pressed', saved.shuffle !== false);
+
+const wakeButton = $('always-on');
+const wakeStatus = $('wake-status');
+if (!navigator.wakeLock) {
+  wakeButton.disabled = true;
+  wakeStatus.textContent = 'Vom Browser nicht unterstützt';
+}
+
+async function releaseWakeLock() {
+  const lock = wakeLock;
+  wakeLock = null;
+  if (lock) {
+    try { await lock.release(); } catch {}
+  }
+}
+
+async function syncWakeLock() {
+  wakeButton.setAttribute('aria-pressed', alwaysOn);
+  if (!navigator.wakeLock) return;
+  if (!alwaysOn || document.hidden) {
+    wakeStatus.textContent = alwaysOn ? 'Wartet auf sichtbare App' : '';
+    await releaseWakeLock();
+    return;
+  }
+  if (wakeLock || wakeLockPending) return;
+  wakeLockPending = true;
+  wakeStatus.textContent = 'Wird aktiviert …';
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (!alwaysOn || document.hidden) {
+      await lock.release();
+      return;
+    }
+    wakeLock = lock;
+    wakeStatus.textContent = 'Bildschirm bleibt an';
+    lock.addEventListener('release', () => {
+      if (wakeLock !== lock) return;
+      wakeLock = null;
+      wakeStatus.textContent = 'Bildschirm kann ausgehen';
+    });
+  } catch {
+    if (alwaysOn) wakeStatus.textContent = 'Vom System nicht verfügbar';
+  } finally {
+    wakeLockPending = false;
+  }
+}
+
+wakeButton.addEventListener('click', () => {
+  alwaysOn = !alwaysOn;
+  syncWakeLock();
+});
 
 function save() {
   if (!queue) return;
@@ -258,6 +312,8 @@ function checkSleep() {
   const remaining = sleepDeadline - Date.now();
   if (remaining <= 0) {
     sleepDeadline = 0;
+    alwaysOn = false;
+    syncWakeLock();
     pause();
     restoreVolume();
     $('sleep').value = '0';
@@ -379,13 +435,18 @@ audio.addEventListener('seeked', () => {
 });
 setInterval(checkSleep, 1000);
 document.addEventListener('visibilitychange', () => {
+  syncWakeLock();
   if (!checkSleep()) {
     if (!advanceEnded()) advanceLoop();
   }
   updateLoop();
   save();
 });
-window.addEventListener('pagehide', save);
+window.addEventListener('pagehide', () => {
+  releaseWakeLock();
+  save();
+});
+window.addEventListener('pageshow', syncWakeLock);
 if (navigator.mediaSession) {
   const actions = {
     play: () => { if (audio.error) load(queue.current, true); else start(); },
