@@ -20,6 +20,8 @@ let wantsPlayback = false;
 let lastSaved = 0;
 let seeking = false;
 let lastAudioPosition = 0;
+let preloaded = null;
+let currentBlobUrl = null;
 const volume = Number.isFinite(saved.volume) ? Math.max(0, Math.min(1, saved.volume)) : 1;
 let volumeSupported = false;
 try {
@@ -85,6 +87,51 @@ function renderTracks() {
   $('tracks').replaceChildren(fragment);
 }
 
+// Keep only the next track in memory. The service worker never caches music.
+function clearPreload() {
+  if (preloaded) {
+    preloaded.controller.abort();
+    if (preloaded.url) URL.revokeObjectURL(preloaded.url);
+    preloaded = null;
+  }
+  $('buffer-status').textContent = '';
+}
+
+async function preloadNext() {
+  if (!queue || !wantsPlayback || repeat || navigator.connection?.saveData) {
+    clearPreload();
+    return;
+  }
+  const id = queue.peekNext();
+  const track = tracks.get(id);
+  if (!track || id === queue.current || !track.bytes || track.bytes > 32 * 1024 * 1024) {
+    clearPreload();
+    return;
+  }
+  if (preloaded?.id === id) return;
+  clearPreload();
+  const entry = { id, controller: new AbortController(), url: null };
+  preloaded = entry;
+  $('buffer-status').textContent = 'Nächster Titel lädt …';
+  save();
+  try {
+    const response = await fetch(track.url, {
+      signal: entry.controller.signal, cache: 'no-store'
+    });
+    if (!response.ok) throw new Error('Audio download');
+    const blob = await response.blob();
+    if (preloaded !== entry) return;
+    if (blob.size !== track.bytes) throw new Error('Incomplete audio download');
+    entry.url = URL.createObjectURL(blob);
+    $('buffer-status').textContent = 'Nächster Titel vorgeladen';
+  } catch {
+    if (preloaded === entry) {
+      // Retain the entry until the next playback change to avoid retry loops.
+      $('buffer-status').textContent = 'Vorabladen nicht möglich';
+    }
+  }
+}
+
 function load(id, play = false, offset = 0, recovering = false) {
   const track = tracks.get(id);
   if (!track) return;
@@ -97,7 +144,12 @@ function load(id, play = false, offset = 0, recovering = false) {
   if (!play) audio.pause();
   restorePosition = offset;
   lastAudioPosition = offset;
-  audio.src = track.url;
+  const readyUrl = preloaded?.id === id ? preloaded.url : null;
+  if (readyUrl) preloaded.url = null;
+  clearPreload();
+  audio.src = readyUrl || track.url;
+  if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+  currentBlobUrl = readyUrl;
   updateLoop();
   if (play) start();
   $('title').textContent = track.title;
@@ -139,6 +191,7 @@ function pause() {
   retryTimer = undefined;
   clearTimeout(stallTimer);
   audio.pause();
+  clearPreload();
   updateLoop();
   updatePlaying();
   save();
@@ -233,11 +286,13 @@ $('previous').addEventListener('click', previous);
 $('shuffle').addEventListener('click', () => {
   if (!queue) return;
   queue.setShuffle(!queue.shuffle);
+  preloadNext();
   $('shuffle').setAttribute('aria-pressed', queue.shuffle);
   save();
 });
 $('repeat').addEventListener('click', () => {
   repeat = !repeat;
+  preloadNext();
   updateLoop();
   $('repeat').setAttribute('aria-pressed', repeat);
   save();
@@ -284,7 +339,7 @@ audio.addEventListener('waiting', () => {
 audio.addEventListener('playing', () => {
   clearTimeout(stallTimer);
   $('status').textContent = '';
-  checkSleep();
+  if (!checkSleep()) preloadNext();
 });
 // A native loop keeps audio active at the boundary, even if the browser delays
 // JavaScript in the background. Advance on the native rewind without cutting audio.

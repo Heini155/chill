@@ -42,7 +42,7 @@ Der Workflow läuft bei Push auf `main` und auf manuelle Anforderung. Er erzeugt
 
 Android/Chromium: Browser-Menü → App installieren. iOS: Safari → Teilen → Zum Home-Bildschirm. Desktop: Installationsoption des jeweiligen Browsers verwenden, sofern verfügbar.
 
-Der Service Worker speichert nur Anwendung, Icons und Playlist. MP3- und Range-Anfragen gehen direkt an den Server. Eine neue App-Version wird nach vollständigem Download der Anwendungsdateien über „App aktualisieren“ angeboten. Offline ist die Oberfläche verfügbar; Musik benötigt eine Verbindung.
+Der Service Worker speichert nur Anwendung, Icons und Playlist. MP3- und Range-Anfragen gehen direkt an den Server. Eine neue App-Version wird nach vollständigem Download der Anwendungsdateien über „App aktualisieren“ angeboten. Offline ist die Oberfläche verfügbar; Musik benötigt eine Verbindung, außer für den bereits temporär vorgeladenen nächsten Titel.
 
 ## Größe und Grenzen
 
@@ -57,7 +57,7 @@ GitHub Pages erlaubt maximal 1 GB veröffentlichte Website, empfiehlt höchstens
 
 - Autoplay erfordert meist eine Benutzerinteraktion; die Sitzung wird pausiert wiederhergestellt.
 - Ein einzelnes natives Audioelement ermöglicht die bestmögliche Unterstützung von Hintergrundwiedergabe und Sperrbildschirm. Betriebssystem und Browser können Wiedergabe oder JavaScript dennoch unterbrechen. Die Media Session API wird je nach Browser unterstützt. Bei ausgeblendeter App hält eine native Audio-Schleife die Wiedergabe am Titelende aktiv. Sobald JavaScript den Rücksprung erkennt, beginnt der nächste Titel. Wenn Android die Seitenausführung vollständig anhält, kann der aktuelle Titel bis zur Fortsetzung erneut laufen.
-- Crossfade bleibt bei 0 Sekunden, da parallele Audioelemente bzw. Web Audio auf Mobilgeräten die Hintergrundwiedergabe beeinträchtigen können. Es gibt keine Signalverarbeitung. Der nächste Titel wird erst beim Wechsel geladen; die bereits vorhandenen Katalog-Metadaten vermeiden zusätzliche Vorab-Audioanfragen.
+- Crossfade bleibt bei 0 Sekunden, da parallele Audioelemente bzw. Web Audio auf Mobilgeräten die Hintergrundwiedergabe beeinträchtigen können. Es gibt keine Signalverarbeitung. Während der Wiedergabe wird jeweils der nächste Titel (bis 32 MiB) temporär im Arbeitsspeicher vorgeladen. Bei aktivem Datensparmodus, sofern vom Browser gemeldet, entfällt dies. Beim Wechsel ohne vorgeladene Datei wird weiterhin direkt gestreamt. Die MP3-Dateien werden nicht im Service-Worker-Cache gespeichert.
 - Der Sleep-Timer verwendet eine absolute Endzeit und prüft diese auch bei Audioposition- und Sichtbarkeitsänderungen. Bei vollständiger Suspendierung kann er erst beim nächsten Browser-Ereignis reagieren. Lautstärkefade und Lautstärkeregler funktionieren nur bei programmatisch regelbarer Medienlautstärke.
 - LocalStorage speichert Einstellungen und Sitzung im jeweiligen Browser. Bei gesperrtem oder vollem Speicher funktioniert die Wiedergabe ohne Persistenz.
 

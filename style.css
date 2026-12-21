@@ -10,7 +10,7 @@ body { margin: 0; min-height: 100dvh; display: grid; align-items: center; }
 main { width: min(100%, 560px); margin: auto; padding: 36px 24px; }
 header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 h1 { font-size: 1.15rem; letter-spacing: .24em; margin: 0; font-weight: 650; }
-#count, .times, footer, #artist, #sleep-status { color: #a7aaa8; font-size: .85rem; }
+#count, .times, footer, #artist, #sleep-status, #buffer-status { color: #a7aaa8; font-size: .85rem; }
 .player { padding: 64px 0 24px; }
 .track { min-height: 96px; }
 h2 { font-size: clamp(1.6rem, 5vw, 2.5rem); font-weight: 500; margin: 0; overflow-wrap: anywhere; }

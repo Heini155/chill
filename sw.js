@@ -1,5 +1,5 @@
 // The deployment workflow replaces this version with a digest of the app shell.
-const CACHE = 'chill-shell-v3';
+const CACHE = 'chill-shell-v4';
 const SHELL = ['./', './index.html', './style.css', './player.js', './queue.js',
   './playlist.json', './manifest.webmanifest', './icons/icon-192.png',
   './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png'];

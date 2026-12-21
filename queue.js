@@ -32,9 +32,9 @@ export class Queue {
     }
   }
 
-  next() {
+  peekNext() {
     if (!this.ids.length) return null;
-    if (this.future.length) return this.move(this.future.pop());
+    if (this.future.length) return this.future.at(-1);
     if (!this.remaining.length) {
       this.remaining = [...this.ids];
       if (this.shuffle) {
@@ -44,7 +44,15 @@ export class Queue {
         }
       }
     }
-    return this.move(this.remaining.shift());
+    return this.remaining[0];
+  }
+
+  next() {
+    const id = this.peekNext();
+    if (id === null) return null;
+    if (this.future.length) this.future.pop();
+    else this.remaining.shift();
+    return this.move(id);
   }
 
   move(id) {
