@@ -62,7 +62,7 @@ function position() {
 }
 
 function updatePlaying() {
-  const playing = !audio.paused;
+  const playing = wantsPlayback || !audio.paused;
   $('play').setAttribute('aria-label', playing ? 'Pause' : 'Wiedergabe');
   $('play-icon').setAttribute('d', playing ? 'M8 5h3v14H8zM15 5h3v14h-3z' : 'M8 5 19 12 8 19z');
   if (navigator.mediaSession) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
@@ -93,9 +93,10 @@ function load(id, play = false, offset = 0, recovering = false) {
   clearTimeout(stallTimer);
   if (!recovering) { retry = 0; failed.clear(); }
   wantsPlayback = play;
-  audio.pause();
+  if (!play) audio.pause();
   restorePosition = offset;
   audio.src = track.url;
+  if (play) start();
   $('title').textContent = track.title;
   $('artist').textContent = track.artist || '';
   $('status').textContent = '';
@@ -106,12 +107,12 @@ function load(id, play = false, offset = 0, recovering = false) {
   renderTracks();
   position();
   save();
-  if (play) start();
 }
 
 async function start() {
   if (!queue?.current) return;
   wantsPlayback = true;
+  updatePlaying();
   const token = generation;
   try {
     await audio.play();
@@ -119,6 +120,7 @@ async function start() {
     if (token !== generation || !wantsPlayback || error.name === 'AbortError') return;
     if (error.name === 'NotAllowedError') {
       wantsPlayback = false;
+      updatePlaying();
       $('status').textContent = 'Zum Starten Wiedergabe drücken.';
     } else if (!audio.error) {
       recover();
@@ -132,6 +134,7 @@ function pause() {
   retryTimer = undefined;
   clearTimeout(stallTimer);
   audio.pause();
+  updatePlaying();
   save();
 }
 
@@ -258,6 +261,7 @@ audio.addEventListener('loadedmetadata', () => {
   position();
 });
 audio.addEventListener('timeupdate', () => {
+  if (advanceEnded()) return;
   position();
   checkSleep();
   if (Date.now() - lastSaved > 5000) { lastSaved = Date.now(); save(); }
@@ -273,20 +277,25 @@ audio.addEventListener('playing', () => {
   $('status').textContent = '';
   checkSleep();
 });
-audio.addEventListener('ended', () => {
-  if (checkSleep() || !wantsPlayback) return;
+function advanceEnded() {
+  if (!audio.ended || checkSleep() || !wantsPlayback) return false;
   failed.clear();
   retry = 0;
   if (repeat) load(queue.current, true);
   else next(true);
-});
+  return true;
+}
+audio.addEventListener('ended', advanceEnded);
 audio.addEventListener('error', () => {
   if (wantsPlayback) recover();
   else $('status').textContent = 'Titel nicht verfügbar. Wiedergabe erneut versuchen.';
 });
 audio.addEventListener('seeked', save);
 setInterval(checkSleep, 1000);
-document.addEventListener('visibilitychange', () => { checkSleep(); save(); });
+document.addEventListener('visibilitychange', () => {
+  if (!checkSleep()) advanceEnded();
+  save();
+});
 window.addEventListener('pagehide', save);
 if (navigator.mediaSession) {
   const actions = {
