@@ -19,6 +19,7 @@ let generation = 0;
 let wantsPlayback = false;
 let lastSaved = 0;
 let seeking = false;
+let lastAudioPosition = 0;
 const volume = Number.isFinite(saved.volume) ? Math.max(0, Math.min(1, saved.volume)) : 1;
 let volumeSupported = false;
 try {
@@ -95,7 +96,9 @@ function load(id, play = false, offset = 0, recovering = false) {
   wantsPlayback = play;
   if (!play) audio.pause();
   restorePosition = offset;
+  lastAudioPosition = offset;
   audio.src = track.url;
+  updateLoop();
   if (play) start();
   $('title').textContent = track.title;
   $('artist').textContent = track.artist || '';
@@ -112,6 +115,7 @@ function load(id, play = false, offset = 0, recovering = false) {
 async function start() {
   if (!queue?.current) return;
   wantsPlayback = true;
+  updateLoop();
   updatePlaying();
   const token = generation;
   try {
@@ -120,6 +124,7 @@ async function start() {
     if (token !== generation || !wantsPlayback || error.name === 'AbortError') return;
     if (error.name === 'NotAllowedError') {
       wantsPlayback = false;
+      updateLoop();
       updatePlaying();
       $('status').textContent = 'Zum Starten Wiedergabe drücken.';
     } else if (!audio.error) {
@@ -134,6 +139,7 @@ function pause() {
   retryTimer = undefined;
   clearTimeout(stallTimer);
   audio.pause();
+  updateLoop();
   updatePlaying();
   save();
 }
@@ -180,7 +186,8 @@ function recover() {
 function seekTo(value) {
   if (Number.isFinite(audio.duration)) {
     restorePosition = 0;
-    audio.currentTime = Math.max(0, Math.min(audio.duration, value));
+    lastAudioPosition = Math.max(0, Math.min(audio.duration, value));
+    audio.currentTime = lastAudioPosition;
     position();
     save();
   }
@@ -231,6 +238,7 @@ $('shuffle').addEventListener('click', () => {
 });
 $('repeat').addEventListener('click', () => {
   repeat = !repeat;
+  updateLoop();
   $('repeat').setAttribute('aria-pressed', repeat);
   save();
 });
@@ -256,12 +264,13 @@ $('tracks').addEventListener('click', event => {
 audio.addEventListener('loadedmetadata', () => {
   if (restorePosition) {
     audio.currentTime = Math.min(restorePosition, audio.duration || restorePosition);
+    lastAudioPosition = audio.currentTime;
     restorePosition = 0;
   }
   position();
 });
 audio.addEventListener('timeupdate', () => {
-  if (advanceEnded()) return;
+  if (advanceEnded() || advanceLoop()) return;
   position();
   checkSleep();
   if (Date.now() - lastSaved > 5000) { lastSaved = Date.now(); save(); }
@@ -277,12 +286,32 @@ audio.addEventListener('playing', () => {
   $('status').textContent = '';
   checkSleep();
 });
-function advanceEnded() {
-  if (!audio.ended || checkSleep() || !wantsPlayback) return false;
+// A native loop keeps audio active at the boundary, even if the browser delays
+// JavaScript in the background. Advance on the native rewind without cutting audio.
+function updateLoop() {
+  audio.loop = repeat || (document.hidden && wantsPlayback);
+}
+
+function advanceLoop() {
+  const previous = lastAudioPosition;
+  lastAudioPosition = audio.currentTime;
+  if (!audio.loop || repeat || !wantsPlayback || audio.paused ||
+      audio.readyState < 1 || previous - lastAudioPosition < 1) return false;
+  if (checkSleep()) return true;
+  completeTrack();
+  return true;
+}
+
+function completeTrack() {
   failed.clear();
   retry = 0;
   if (repeat) load(queue.current, true);
   else next(true);
+}
+
+function advanceEnded() {
+  if (!audio.ended || checkSleep() || !wantsPlayback) return false;
+  completeTrack();
   return true;
 }
 audio.addEventListener('ended', advanceEnded);
@@ -290,10 +319,15 @@ audio.addEventListener('error', () => {
   if (wantsPlayback) recover();
   else $('status').textContent = 'Titel nicht verfügbar. Wiedergabe erneut versuchen.';
 });
-audio.addEventListener('seeked', save);
+audio.addEventListener('seeked', () => {
+  if (!advanceLoop()) save();
+});
 setInterval(checkSleep, 1000);
 document.addEventListener('visibilitychange', () => {
-  if (!checkSleep()) advanceEnded();
+  if (!checkSleep()) {
+    if (!advanceEnded()) advanceLoop();
+  }
+  updateLoop();
   save();
 });
 window.addEventListener('pagehide', save);
